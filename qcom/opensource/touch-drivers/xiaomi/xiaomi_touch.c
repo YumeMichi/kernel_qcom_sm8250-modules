@@ -488,6 +488,50 @@ static ssize_t resolution_factor_show(struct device *dev,
 	return snprintf(buf, PAGE_SIZE, "%d", factor);
 }
 
+/*
+ * High touch sampling. The panels do not have a command for the rate alone, it
+ * is part of the low latency game mode of their firmware.
+ */
+static ssize_t bump_sample_rate_show(struct device *dev,
+				     struct device_attribute *attr, char *buf)
+{
+	struct xiaomi_touch_pdata *pdata = dev_get_drvdata(dev);
+	int value = 0;
+
+	mutex_lock(&xiaomi_touch_dev.mutex);
+	if (pdata->touch_data->getModeValue)
+		value = pdata->touch_data->getModeValue(Touch_Game_Mode,
+							SET_CUR_VALUE);
+	mutex_unlock(&xiaomi_touch_dev.mutex);
+
+	return snprintf(buf, PAGE_SIZE, "%d\n", value > 0);
+}
+
+static ssize_t bump_sample_rate_store(struct device *dev,
+				      struct device_attribute *attr,
+				      const char *buf, size_t count)
+{
+	struct xiaomi_touch_pdata *pdata = dev_get_drvdata(dev);
+	bool enable;
+	int ret;
+
+	ret = kstrtobool(buf, &enable);
+	if (ret)
+		return ret;
+
+	mutex_lock(&xiaomi_touch_dev.mutex);
+	if (pdata->touch_data->setModeValue)
+		ret = pdata->touch_data->setModeValue(Touch_Game_Mode, enable);
+	else
+		ret = -ENODEV;
+	mutex_unlock(&xiaomi_touch_dev.mutex);
+
+	return ret < 0 ? ret : count;
+}
+
+static DEVICE_ATTR(bump_sample_rate, (S_IRUGO | S_IWUSR | S_IWGRP),
+		   bump_sample_rate_show, bump_sample_rate_store);
+
 static DEVICE_ATTR(palm_sensor, (S_IRUGO | S_IWUSR | S_IWGRP), palm_sensor_show,
 		   palm_sensor_store);
 
@@ -516,7 +560,7 @@ static struct attribute *touch_attr_group[] = {
 	&dev_attr_palm_sensor.attr,	  &dev_attr_p_sensor.attr,
 	&dev_attr_panel_vendor.attr,	  &dev_attr_panel_color.attr,
 	&dev_attr_panel_display.attr,	  &dev_attr_touch_vendor.attr,
-	&dev_attr_log_debug.attr,
+	&dev_attr_log_debug.attr,	  &dev_attr_bump_sample_rate.attr,
 #if XIAOMI_ROI
 	&dev_attr_partial_diff_data.attr,
 #endif
