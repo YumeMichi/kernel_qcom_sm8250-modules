@@ -1511,11 +1511,124 @@ static void _sde_kms_free_splash_display_data(struct sde_kms *sde_kms,
 	memset(splash_display, 0x0, sizeof(struct sde_splash_display));
 }
 
+/*
+ * The first commit after the bootloader logo keeps the timing engine, DSC and
+ * DSI setup that the bootloader left behind. On split DSI video panels the next
+ * refresh rate switch can then leave one link out of step, which shows as
+ * stripes on half of the panel until the display is turned off and on. Turn it
+ * off and on once here, with the modeset locks held, so that no rate switch can
+ * run before the hardware has been set up from scratch.
+ */
+static void _sde_kms_splash_restart_work(struct work_struct *work)
+{
+	struct sde_kms *sde_kms = container_of(work, struct sde_kms,
+			splash_restart_work);
+	struct drm_device *ddev = sde_kms->dev;
+	struct drm_crtc *crtc = sde_kms->splash_restart_crtc;
+	struct drm_atomic_state *saved = NULL, *off = NULL;
+	struct drm_modeset_acquire_ctx ctx;
+	struct drm_crtc_state *crtc_state;
+	struct drm_plane_state *plane_state;
+	struct drm_plane *plane;
+	ktime_t start = ktime_get();
+	int ret, i;
+
+	drm_modeset_acquire_init(&ctx, 0);
+retry:
+	ret = drm_modeset_lock_all_ctx(ddev, &ctx);
+	if (ret)
+		goto out;
+
+	/* the display was turned off meanwhile, the next enable is a full one */
+	if (sde_kms->suspend_block || !crtc->state->active)
+		goto out;
+
+	saved = drm_atomic_helper_duplicate_state(ddev, &ctx);
+	if (IS_ERR(saved)) {
+		ret = PTR_ERR(saved);
+		saved = NULL;
+		goto out;
+	}
+
+	off = drm_atomic_state_alloc(ddev);
+	if (!off) {
+		ret = -ENOMEM;
+		goto out;
+	}
+	off->acquire_ctx = &ctx;
+
+	crtc_state = drm_atomic_get_crtc_state(off, crtc);
+	if (IS_ERR(crtc_state)) {
+		ret = PTR_ERR(crtc_state);
+		goto out;
+	}
+	crtc_state->active = false;
+
+	/* detach the planes too, so that they are fully programmed again */
+	drm_for_each_plane(plane, ddev) {
+		if (plane->state->crtc != crtc)
+			continue;
+
+		plane_state = drm_atomic_get_plane_state(off, plane);
+		if (IS_ERR(plane_state)) {
+			ret = PTR_ERR(plane_state);
+			goto out;
+		}
+
+		ret = drm_atomic_set_crtc_for_plane(plane_state, NULL);
+		if (ret)
+			goto out;
+		drm_atomic_set_fb_for_plane(plane_state, NULL);
+	}
+
+	ret = drm_atomic_commit(off);
+	if (ret)
+		goto out;
+
+	/*
+	 * Free the old state now. That drops the resource reservation made by
+	 * its check, which would make the enable below fail with -EAGAIN.
+	 */
+	drm_atomic_state_put(off);
+	off = NULL;
+
+	for (i = 0; i < TEARDOWN_DEADLOCK_RETRY_MAX; i++) {
+		ret = drm_atomic_helper_commit_duplicated_state(saved, &ctx);
+		if (ret != -EAGAIN)
+			break;
+	}
+
+	if (!ret)
+		DRM_INFO("display restarted after splash in %lld ms\n",
+				ktime_ms_delta(ktime_get(), start));
+out:
+	if (off) {
+		drm_atomic_state_put(off);
+		off = NULL;
+	}
+	if (saved) {
+		drm_atomic_state_put(saved);
+		saved = NULL;
+	}
+
+	if (ret == -EDEADLK) {
+		drm_modeset_backoff(&ctx);
+		goto retry;
+	}
+
+	if (ret)
+		DRM_ERROR("display restart after splash failed, rc=%d\n", ret);
+
+	drm_modeset_drop_locks(&ctx);
+	drm_modeset_acquire_fini(&ctx);
+}
+
 static void _sde_kms_release_splash_resource(struct sde_kms *sde_kms,
 		struct drm_crtc *crtc)
 {
 	struct msm_drm_private *priv;
 	struct sde_splash_display *splash_display;
+	bool restart = false;
 	int i;
 
 	if (!sde_kms || !crtc)
@@ -1542,6 +1655,8 @@ static void _sde_kms_release_splash_resource(struct sde_kms *sde_kms,
 		return;
 
 	if (splash_display->cont_splash_enabled) {
+		restart = sde_encoder_check_curr_mode(splash_display->encoder,
+				MSM_DISPLAY_VIDEO_MODE);
 		sde_encoder_update_caps_for_cont_splash(splash_display->encoder,
 				splash_display, false);
 		_sde_kms_free_splash_display_data(sde_kms, splash_display);
@@ -1559,6 +1674,11 @@ static void _sde_kms_release_splash_resource(struct sde_kms *sde_kms,
 
 		sde_cesta_splash_release(DPUID(sde_kms->dev));
 		pm_runtime_put_sync(sde_kms->dev->dev);
+	}
+
+	if (restart && !sde_in_trusted_vm(sde_kms)) {
+		sde_kms->splash_restart_crtc = crtc;
+		queue_work(system_unbound_wq, &sde_kms->splash_restart_work);
 	}
 }
 
@@ -3223,6 +3343,7 @@ static void sde_kms_destroy(struct msm_kms *kms)
 		return;
 	}
 
+	cancel_work_sync(&sde_kms->splash_restart_work);
 	_sde_kms_hw_destroy(sde_kms, to_platform_device(dev->dev));
 	kfree(sde_kms);
 }
@@ -6513,6 +6634,7 @@ struct msm_kms *sde_kms_init(struct drm_device *dev)
 
 	msm_kms_init(&sde_kms->base, &kms_funcs);
 	sde_kms->dev = dev;
+	INIT_WORK(&sde_kms->splash_restart_work, _sde_kms_splash_restart_work);
 
 	return &sde_kms->base;
 }

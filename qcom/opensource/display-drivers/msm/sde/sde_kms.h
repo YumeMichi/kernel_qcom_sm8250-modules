@@ -469,6 +469,9 @@ struct sde_kms {
 	struct sde_rm rm;
 	bool rm_init;
 	struct sde_splash_data splash_data;
+	/* full display restart after the bootloader logo is handed over */
+	struct work_struct splash_restart_work;
+	struct drm_crtc *splash_restart_crtc;
 	struct sde_vbif_clk_client vbif_clk_clients[SDE_CLK_CTRL_MAX];
 	struct sde_hw_vbif *hw_vbif[VBIF_MAX];
 	struct sde_hw_mdp *hw_mdp;
