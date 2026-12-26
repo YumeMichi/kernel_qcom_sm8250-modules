@@ -853,6 +853,8 @@ static u32 dsi_panel_get_brightness(struct dsi_backlight_config *bl)
 		/* Try to query the backlight level from the backlight device */
 		if (bd && bd->ops && bd->ops->get_brightness)
 			cur_bl_level = bd->ops->get_brightness(bd);
+		else if (bd)
+			cur_bl_level = bd->props.brightness;
 		break;
 	case DSI_BACKLIGHT_DCS:
 	case DSI_BACKLIGHT_EXTERNAL:

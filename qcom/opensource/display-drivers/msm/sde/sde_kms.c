@@ -4638,6 +4638,24 @@ static struct drm_display_mode *_sde_kms_get_splash_mode(
 	return cur_mode;
 }
 
+/* Start with the brightness of the boot logo instead of the default one */
+static void _sde_kms_splash_update_brightness(struct sde_connector *sde_conn,
+		struct dsi_display *display)
+{
+	struct dsi_backlight_config *bl = &display->panel->bl_config;
+
+	/* only this type can tell which level the bootloader has set */
+	if (!sde_conn || !sde_conn->bl_device ||
+			bl->type != DSI_BACKLIGHT_WLED ||
+			!bl->bl_level || !bl->bl_max_level)
+		return;
+
+	sde_conn->bl_device->props.brightness = min_t(u32,
+			mult_frac(bl->bl_level, bl->brightness_max_level,
+				bl->bl_max_level),
+			bl->brightness_max_level);
+}
+
 static int sde_kms_cont_splash_config(struct msm_kms *kms,
 		struct drm_atomic_state *state)
 {
@@ -4806,6 +4824,7 @@ static int sde_kms_cont_splash_config(struct msm_kms *kms,
 		sde_conn = to_sde_connector(connector);
 		if (sde_conn && sde_conn->ops.cont_splash_config)
 			sde_conn->ops.cont_splash_config(sde_conn->display);
+		_sde_kms_splash_update_brightness(sde_conn, dsi_display);
 
 		conn_state = to_sde_connector_state(connector->state);
 		conn_state->cont_splash_populated = true;
