@@ -950,12 +950,16 @@ static int msm_cvp_session_process_hfi(
 	max_buf_num = sizeof(struct cvp_kmd_hfi_packet)
 			/ sizeof(struct cvp_buf_type);
 
-	if (buf_num > max_buf_num)
-		return -EINVAL;
+	if (buf_num > max_buf_num) {
+		rc = -EINVAL;
+		goto exit;
+	}
 
 	if ((offset + buf_num * sizeof(struct cvp_buf_type)) >
-					sizeof(struct cvp_kmd_hfi_packet))
-		return -EINVAL;
+					sizeof(struct cvp_kmd_hfi_packet)) {
+		rc = -EINVAL;
+		goto exit;
+	}
 
 	if (in_pkt->pkt_data[1] == HFI_CMD_SESSION_CVP_SET_PERSIST_BUFFERS)
 		rc = msm_cvp_map_user_persist(inst, in_pkt, offset, buf_num);
@@ -1376,12 +1380,16 @@ static int msm_cvp_session_process_hfi_fence(
 	max_buf_num = sizeof(struct cvp_kmd_hfi_packet)
 						/ sizeof(struct cvp_buf_type);
 
-	if (buf_num > max_buf_num)
-		return -EINVAL;
+	if (buf_num > max_buf_num) {
+		rc = -EINVAL;
+		goto free_and_exit;
+	}
 
 	if ((offset + buf_num * sizeof(struct cvp_buf_type)) >
-					sizeof(struct cvp_kmd_hfi_packet))
-		return -EINVAL;
+					sizeof(struct cvp_kmd_hfi_packet)) {
+		rc = -EINVAL;
+		goto free_and_exit;
+	}
 
 	rc = msm_cvp_map_buf(inst, in_pkt, offset, buf_num);
 	if (rc)
@@ -1397,7 +1405,7 @@ static int msm_cvp_session_process_hfi_fence(
 				"thread_fence_%d", thread_num);
 	thread = kthread_run(msm_cvp_thread_fence_run,
 			fence_thread_data, thread_fence_name);
-	if (!thread) {
+	if (IS_ERR(thread)) {
 		dprintk(CVP_ERR, "%s fail to create kthread\n", __func__);
 		rc = -ECHILD;
 		goto free_and_exit;
