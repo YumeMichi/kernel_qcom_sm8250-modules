@@ -2596,6 +2596,10 @@ static void msm_pdev_shutdown(struct platform_device *pdev)
 
 	msm_lastclose(ddev);
 
+	/* Stop all display commits before dependent buses are shut down. */
+	if (ddev->registered && priv->kms)
+		drm_atomic_helper_shutdown(ddev);
+
 	/* set this after lastclose to allow kickoff from lastclose */
 	priv->shutdown_in_progress = true;
 }
