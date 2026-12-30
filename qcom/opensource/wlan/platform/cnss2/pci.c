@@ -5036,6 +5036,20 @@ static int cnss_pci_suspend(struct device *dev)
 	if (!cnss_is_device_powered_on(plat_priv))
 		goto out;
 
+	/*
+	 * A PM domain bypasses the PCI core's suspend ordering. Resume a
+	 * runtime-suspended endpoint before running the WoW suspend sequence.
+	 */
+	if (plat_priv->use_pm_domain && pm_runtime_suspended(dev)) {
+		ret = pm_runtime_resume(dev);
+		if (ret < 0) {
+			cnss_pr_err("Failed to runtime-resume before system suspend, err = %d\n",
+				    ret);
+			goto out;
+		}
+		ret = 0;
+	}
+
 	if (plat_priv->pwr_ctrl_mode == CNSS_POWER_CTRL_SCMI)
 		/* pcie link will be suspend by pcie PM */
 		goto out;
